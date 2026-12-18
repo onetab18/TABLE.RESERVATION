@@ -142,6 +142,27 @@ class Acceptance(unittest.TestCase):
         for booking in active:
             self.ok("PATCH", f"/bookings/{booking['id']}/cancel", token=winner)
 
+    def test_table_capacity_with_bookings(self):
+        admin = self.login_admin()
+        _, _, guest = self.register()
+        data = {"zone_id": self.tables()[0]["zone_id"], "number": secrets.randbelow(10**8) + 1000,
+                "seats": 8, "pos_x": 80, "pos_y": 80, "width": 60, "height": 60, "shape": "round"}
+        table = self.ok("POST", "/tables", data, admin, 201)
+        path = f"/tables/{table['id']}"
+        large = self.book(table["id"], guest, day=8, guests=6)
+        small = self.book(table["id"], guest, day=9, guests=3)
+        update = {**data, "is_active": True, "seats": 2}
+        self.failure("PUT", path, 409, "TABLE_CAPACITY_CONFLICT", update, admin)
+        self.assertEqual(self.ok("GET", path)["seats"], 8)
+        self.ok("PATCH", f"/bookings/{large['id']}/confirm", {}, admin)
+        self.failure("PUT", path, 409, "TABLE_CAPACITY_CONFLICT", {**update, "seats": 5}, admin)
+        self.ok("PUT", path, {**update, "seats": 6}, admin)
+        self.ok("PATCH", f"/bookings/{large['id']}/cancel", {"reason": "Проверка"}, guest)
+        self.ok("PUT", path, {**update, "seats": 3}, admin)
+        self.ok("PATCH", f"/bookings/{small['id']}/cancel", {"reason": "Проверка"}, guest)
+        self.assertEqual(self.ok("PUT", path, update, admin)["seats"], 2)
+        self.ok("DELETE", path, token=admin)
+
     def test_editor_crud(self):
         admin = self.login_admin()
         suffix = secrets.token_hex(4)
@@ -156,6 +177,30 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(self.ok("PUT", path, {**table_data, "seats": 3, "is_active": True}, admin)["seats"], 3)
         self.ok("DELETE", path, token=admin)
         self.failure("GET", path, 404, "NOT_FOUND")
+        self.assertFalse(self.ok("GET", path, token=admin)["is_active"])
+        def can_delete():
+            rows = self.ok("GET", "/tables?include_inactive=true", token=admin)
+            return next(row["can_delete"] for row in rows if row["id"] == t["id"])
+
+        permanent = path + "/permanent"
+        _, _, guest = self.register()
+        self.assertTrue(can_delete())
+        self.failure("DELETE", permanent, 403, "FORBIDDEN", token=guest)
+        self.ok("PUT", path, {**table_data, "is_active": True}, admin)
+        self.failure("DELETE", permanent, 409, "TABLE_ACTIVE", token=admin)
+        self.ok("DELETE", path, token=admin)
+        self.ok("DELETE", permanent, token=admin)
+        self.failure("GET", path, 404, "NOT_FOUND", token=admin)
+        self.failure("DELETE", permanent, 404, "NOT_FOUND", token=admin)
+
+        t = self.ok("POST", "/tables", table_data, admin, 201)
+        path = f"/tables/{t['id']}"
+        booking = self.book(t["id"], guest)
+        self.failure("DELETE", path, 409, "ACTIVE_BOOKINGS_EXIST", token=admin)
+        self.ok("PATCH", f"/bookings/{booking['id']}/cancel", {"reason": "Проверка"}, guest)
+        self.ok("DELETE", path, token=admin)
+        self.assertFalse(can_delete())
+        self.failure("DELETE", path + "/permanent", 409, "TABLE_HAS_BOOKINGS", token=admin)
         self.assertFalse(self.ok("GET", path, token=admin)["is_active"])
         self.ok("PUT", f"/zones/{zone['id']}", {"name": zone["name"], "description": "Обновлено", "is_active": True}, admin)
         self.ok("DELETE", f"/zones/{zone['id']}", token=admin)

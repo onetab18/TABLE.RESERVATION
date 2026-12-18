@@ -166,6 +166,9 @@ td .status { white-space: nowrap; }
 .editor-zones li { display: flex; align-items: center; justify-content: space-between; padding: 9px 0; gap: 7px; border-bottom: 1px solid var(--line); }
 .editor-grid .map-table { cursor: grab; touch-action: none; }
 .editor-grid .map-table:active { cursor: grabbing; }
+.inactive-tables { margin-top: 24px; }
+.inactive-tables li { flex-direction: column; align-items: flex-start; overflow-wrap: anywhere; }
+.inactive-tables .actions { flex-wrap: wrap; margin: 0; }
 dialog { width: min(480px, calc(100vw - 28px)); max-height: calc(100dvh - 26px); border: 1px solid var(--line); border-radius: 6px; background: var(--cream); color: var(--ink); padding: 23px; box-shadow: 0 8px 28px #242a242b; }
 dialog::backdrop { background: #24271f9c; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 17px; }

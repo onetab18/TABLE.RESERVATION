@@ -12,13 +12,15 @@ router = APIRouter(tags=["Схема зала"])
 TABLE_SQL = """
     SELECT t.id, t.number, t.zone_id, z.name AS zone_name, t.seats,
            t.pos_x, t.pos_y, t.width, t.height, t.shape, t.is_active
+"""
+TABLE_FROM = """
     FROM restaurant_tables t JOIN zones z ON z.id = t.zone_id
 """
 ZONE_FIELDS = "id, name, description, is_active"
 
 
 def one_table(db, id, only_active=False):
-    return db.execute(TABLE_SQL + """
+    return db.execute(TABLE_SQL + TABLE_FROM + """
         WHERE t.id = %s AND (NOT %s OR (t.is_active AND z.is_active))
     """, (id, only_active)).fetchone()
 
@@ -81,7 +83,12 @@ def deactivate_zone(id: PositiveId, db: DB, admin: Admin):
 def list_tables(db: DB, user: OptionalUser, zone_id: PositiveId | None = None,
                 min_seats: Annotated[int, Query(ge=1)] | None = None, include_inactive: bool = False):
     admin_flag(include_inactive, user)
-    return db.execute(TABLE_SQL + """
+    permissions = """
+        , (NOT t.is_active AND NOT EXISTS (
+            SELECT 1 FROM bookings b WHERE b.table_id = t.id
+        )) AS can_delete
+    """ if include_inactive else ""
+    return db.execute(TABLE_SQL + permissions + TABLE_FROM + """
         WHERE (%(all)s OR (z.is_active AND t.is_active))
           AND (%(zone)s::int IS NULL OR t.zone_id = %(zone)s)
           AND (%(seats)s::int IS NULL OR t.seats >= %(seats)s)
@@ -159,11 +166,22 @@ def edit_table(id: PositiveId, body: TableUpdate, db: DB, admin: Admin):
     previous = one_table(db, id)
     if previous is None:
         raise not_found()
-    check_zone(db, body.zone_id, require_active=body.is_active and body.zone_id != previous["zone_id"])
-    if not body.is_active or body.zone_id != previous["zone_id"]:
+    check_zone(db, body.zone_id, require_active=body.is_active and (
+        not previous["is_active"] or body.zone_id != previous["zone_id"]))
+    reducing_seats = body.seats < previous["seats"]
+    if not body.is_active or body.zone_id != previous["zone_id"] or reducing_seats:
         expire_bookings(db)
     if not body.is_active:
         check_deactivation(db, "table", id)
+    elif reducing_seats:
+        minimum = db.execute("""
+            SELECT COALESCE(MAX(guests_count), 0) AS required_seats
+            FROM bookings WHERE table_id = %s AND status_id IN (1, 2)
+        """, (id,)).fetchone()["required_seats"]
+        if body.seats < minimum:
+            raise ApiError(409, "TABLE_CAPACITY_CONFLICT",
+                           "Для действующей брони не хватит мест",
+                           {"seats": f"Укажите не менее {minimum} мест"})
     db.execute("""
         UPDATE restaurant_tables SET number = %(number)s, zone_id = %(zone_id)s, seats = %(seats)s,
             pos_x = %(pos_x)s, pos_y = %(pos_y)s, width = %(width)s, height = %(height)s,
@@ -194,3 +212,17 @@ def deactivate_table(id: PositiveId, db: DB, admin: Admin):
     if row is None:
         raise not_found()
     return row
+
+
+@router.delete("/tables/{id}/permanent")
+def delete_table(id: PositiveId, db: DB, admin: Admin):
+    lock_schedule(db)
+    table = one_table(db, id)
+    if table is None:
+        raise not_found()
+    if table["is_active"]:
+        raise ApiError(409, "TABLE_ACTIVE", "Сначала деактивируйте столик")
+    if db.execute("SELECT 1 FROM bookings WHERE table_id = %s LIMIT 1", (id,)).fetchone():
+        raise ApiError(409, "TABLE_HAS_BOOKINGS", "У столика есть история бронирований. Удаление невозможно.")
+    db.execute("DELETE FROM restaurant_tables WHERE id = %s", (id,))
+    return {"id": id}
